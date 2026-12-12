@@ -54,7 +54,7 @@ class KPNBoxApi:
                 resp = await self._session.post(self._url, json=body, headers={"Content-Type": CONTENT_TYPE, **headers})
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise KPNBoxError(f"Request to KPN Box failed: {err or type(err).__name__}") from err
+            raise KPNBoxError(f"Request to KPN Box failed: {str(err) or type(err).__name__}") from err
         # The box sets an "<etag>/sessid" cookie that aiohttp's jar rejects; pass it on by hand
         set_cookie = resp.headers.get("Set-Cookie")
         return data, set_cookie.split(";")[0] if set_cookie else None
@@ -567,7 +567,7 @@ class KPNBoxApi:
                     resp = await self._session.get(url, headers=headers)
                     data = await resp.json(content_type=None)
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-                raise KPNBoxError(f"describe {path} failed: {err or type(err).__name__}") from err
+                raise KPNBoxError(f"describe {path} failed: {str(err) or type(err).__name__}") from err
         if not isinstance(data, dict) or "objectInfo" not in data:
             raise KPNBoxNotFound(f"describe {path}: {data}")
         return {

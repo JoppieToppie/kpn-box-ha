@@ -83,6 +83,15 @@ class KPNBoxData:
     wan_modes: list[str] = field(default_factory=list)
 
 
+_TELEMETRY_EVENT_REASONS = frozenset({"cpu", "sysinfo", "network"})
+
+
+def _is_relevant_event(event: dict[str, Any]) -> bool:
+    """Ignore high-frequency router telemetry events (e.g. Box 14's 5 s cpu/sysinfo ticks)."""
+    obj = (event.get("data") or {}).get("object")
+    return not isinstance(obj, dict) or obj.get("reason") not in _TELEMETRY_EVENT_REASONS
+
+
 class KPNBoxCoordinator(DataUpdateCoordinator[KPNBoxData]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: KPNBoxApi) -> None:
         super().__init__(
@@ -283,8 +292,9 @@ class KPNBoxCoordinator(DataUpdateCoordinator[KPNBoxData]):
                 _LOGGER.debug("Event channel %s open", channel)
                 while True:
                     events = await self.api.get_events(channel, EVENT_HANDLERS)
-                    if events:
-                        _LOGGER.debug("Box events: %s", events)
+                    relevant = [e for e in events if _is_relevant_event(e)]
+                    if relevant:
+                        _LOGGER.debug("Box events: %s", relevant)
                         await self.async_request_refresh()
             except asyncio.CancelledError:
                 raise
