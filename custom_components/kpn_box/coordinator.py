@@ -101,6 +101,7 @@ class KPNBoxCoordinator(DataUpdateCoordinator[KPNBoxData]):
         self._last: dict[str, tuple[float, int, int]] = {}
         self._firmware: dict[str, Any] = {}
         self._firmware_checked = 0.0
+        self._firmware_task: asyncio.Task[None] | None = None
         self._last_boot: datetime | None = None
         self.port_lower: dict[str, str] = {}  # ETH0 -> eth0 (where speed/duplex live)
         self._slow: dict[str, Any] = {}
@@ -190,10 +191,14 @@ class KPNBoxCoordinator(DataUpdateCoordinator[KPNBoxData]):
             data.sip_conntrack = await self._optional(api.sip_conntrack(), {})
             data.password_recovery = await self._optional(api.password_recovery(), {})
             await self._slow_poll(data)
-            if time.monotonic() - self._firmware_checked > FIRMWARE_CHECK_INTERVAL or not self._firmware_checked:
-                self._firmware = await self._optional(api.latest_firmware(), {})
-                self._firmware_checked = time.monotonic()
             data.firmware = self._firmware
+            if self._firmware_task is None and (
+                not self._firmware_checked or time.monotonic() - self._firmware_checked > FIRMWARE_CHECK_INTERVAL
+            ):
+                self._firmware_checked = time.monotonic()
+                self._firmware_task = self.config_entry.async_create_background_task(
+                    self.hass, self._async_check_firmware(), "kpn_box firmware"
+                )
         except KPNBoxAuthError as err:
             raise ConfigEntryAuthFailed(err) from err
         except KPNBoxError as err:
@@ -201,6 +206,22 @@ class KPNBoxCoordinator(DataUpdateCoordinator[KPNBoxData]):
 
         data.last_boot = self._boot_time(data.info.get("UpTime"))
         return data
+
+    async def _async_check_firmware(self) -> None:
+        """Query the router's firmware check in the background so a slow/hanging upstream check never blocks polling."""
+        try:
+            firmware = await self._optional(self.api.latest_firmware(), {})
+        except KPNBoxError as err:
+            _LOGGER.debug("Firmware update check failed: %s", err)
+            return
+        finally:
+            self._firmware_task = None
+        # Mutate in place so an in-flight first refresh sees the result even before self.data is assigned
+        self._firmware.clear()
+        self._firmware.update(firmware)
+        if self.data is not None:
+            self.data.firmware = self._firmware
+            self.async_update_listeners()
 
     async def _slow_poll(self, data: KPNBoxData, force: bool = False) -> None:
         """Things that change slowly or cost the box more: neighbour scan, spectrum, telephone, extenders."""

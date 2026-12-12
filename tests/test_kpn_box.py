@@ -814,6 +814,49 @@ async def test_events_refresh_immediately(hass: HomeAssistant, entry, box) -> No
     assert laptop and hass.states.get(laptop).state == "home"
 
 
+async def test_firmware_check_is_non_blocking_and_tolerates_timeout(hass: HomeAssistant, aioclient_mock, clock) -> None:
+    fake = FakeBox()
+    firmware_calls = 0
+    release_firmware = asyncio.Event()
+
+    async def handler(method, url, data):
+        nonlocal firmware_calls
+        body = json.loads(data) if isinstance(data, (str, bytes)) else data
+        if (body["service"], body["method"]) == ("WebuiupgradeService", "getLatestVersion"):
+            firmware_calls += 1
+            await release_firmware.wait()
+            raise TimeoutError
+        return await fake.handler(method, url, data)
+
+    aioclient_mock.post(URL, side_effect=handler)
+    config_entry = MockConfigEntry(domain=DOMAIN, data=USER, unique_id="LK123")
+    config_entry.add_to_hass(hass)
+    # Setup must complete without waiting on WebuiupgradeService.getLatestVersion
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+
+    # Other API calls must not be blocked while the firmware check is in flight
+    sw = eid(hass, "switch", "internet_aa:aa:aa:aa:aa:01")
+    await hass.services.async_call("switch", "turn_off", {"entity_id": sw}, blocking=True)
+    assert hass.states.get(sw).state == "off"
+
+    # Let the background firmware check time out cleanly
+    release_firmware.set()
+    await asyncio.sleep(0)
+    await hass.async_block_till_done()
+
+    fw = hass.states.get(eid(hass, "update", "firmware"))
+    assert fw.state == "unknown"
+    assert fw.attributes["installed_version"] == "V12.C.26.04.02"
+    assert fw.attributes["latest_version"] is None
+    assert firmware_calls == 1
+
+    # Subsequent refreshes within FIRMWARE_CHECK_INTERVAL must not re-hit the hanging endpoint
+    await tick(hass, clock, 30)
+    assert firmware_calls == 1
+
+
 async def test_dashboard_card_is_served(hass: HomeAssistant, hass_client) -> None:
     from homeassistant.setup import async_setup_component
 

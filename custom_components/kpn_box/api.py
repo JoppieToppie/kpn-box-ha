@@ -54,7 +54,7 @@ class KPNBoxApi:
                 resp = await self._session.post(self._url, json=body, headers={"Content-Type": CONTENT_TYPE, **headers})
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise KPNBoxError(f"Request to KPN Box failed: {err}") from err
+            raise KPNBoxError(f"Request to KPN Box failed: {err or type(err).__name__}") from err
         # The box sets an "<etag>/sessid" cookie that aiohttp's jar rejects; pass it on by hand
         set_cookie = resp.headers.get("Set-Cookie")
         return data, set_cookie.split(";")[0] if set_cookie else None
@@ -161,7 +161,25 @@ class KPNBoxApi:
         return (await self.call("LEDs.LED", "get")).get("status") or {}
 
     async def latest_firmware(self) -> dict[str, Any]:
-        return (await self.call("WebuiupgradeService", "getLatestVersion")).get("data") or {}
+        """Check KPN's upgrade server outside the call lock so a slow response never stalls other calls."""
+        for attempt in range(2):
+            if not self._context:
+                await self.call("DeviceInfo", "get")
+            data, _ = await self._post(
+                {"service": "WebuiupgradeService", "method": "getLatestVersion", "parameters": {}},
+                self._event_headers(),
+            )
+            errors = data.get("errors") or []
+            codes = {e.get("error") for e in errors}
+            if ERROR_PERMISSION_DENIED in codes and attempt == 0:
+                self._context = None
+                continue
+            if ERROR_NOT_FOUND in codes:
+                raise KPNBoxNotFound(f"WebuiupgradeService.getLatestVersion: {errors}")
+            if errors:
+                raise KPNBoxError(f"WebuiupgradeService.getLatestVersion: {errors}")
+            return data.get("data") or {}
+        raise KPNBoxError("WebuiupgradeService.getLatestVersion: permission denied after re-login")
 
     async def schedules(self, kind: str) -> list[dict[str, Any]]:
         """kind: "ToD" (per-device internet access) or "WLAN" (Wi-Fi on/off schedule)."""
@@ -549,7 +567,7 @@ class KPNBoxApi:
                     resp = await self._session.get(url, headers=headers)
                     data = await resp.json(content_type=None)
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-                raise KPNBoxError(f"describe {path} failed: {err}") from err
+                raise KPNBoxError(f"describe {path} failed: {err or type(err).__name__}") from err
         if not isinstance(data, dict) or "objectInfo" not in data:
             raise KPNBoxNotFound(f"describe {path}: {data}")
         return {
